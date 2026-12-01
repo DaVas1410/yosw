@@ -51,7 +51,8 @@ import pymupdf
 ROOT = Path(__file__).resolve().parent.parent
 MAILER_DIR = ROOT / "mailer"
 PLANTILLAS_DIR = ROOT / "certificados"
-SALIDA = PLANTILLAS_DIR / "salida"
+# CERT_SALIDA permite apuntar a un lote exportado (p. ej. en GitHub Actions), relativo a la raíz
+SALIDA = ROOT / os.environ["CERT_SALIDA"] if os.environ.get("CERT_SALIDA") else PLANTILLAS_DIR / "salida"
 MANIFIESTO = SALIDA / "manifiesto.csv"
 SIN_FIRMAR = SALIDA / "sin_firmar"
 FIRMADOS = SALIDA / "firmados"
@@ -71,7 +72,7 @@ TIPOS: dict[str, tuple[str, str, bool]] = {
     "charla_corta": ("Certificados YOSW_Charla corta-signed.pdf", "Charla corta", True),
     "organizador": ("Certificados YOSW_Organizador-signed.pdf", "Comité Organizador", False),
     "logistica": ("Certificados YOSW_Logística-signed.pdf", "Comité de Logística", False),
-    # "poster": ("Certificados YOSW_Poster-signed.pdf", "Póster", True),  # cuando esté firmada
+    "poster": ("Certificados YOSW_Poster-signed.pdf", "Póster", True),
 }
 
 FIRMA_RAZON = "Organizador YOSW 2026"
@@ -214,13 +215,18 @@ def rellenar(tipo: str, nombre: str, titulo: str, salida: Path) -> None:
     doc.close()
 
 
-def cmd_generar(_args) -> None:
+def cmd_generar(args) -> None:
+    """Genera solo los que faltan (para no re-firmar tandas ya enviadas); --forzar rehace todos."""
     filas = leer_manifiesto()
+    nuevos = 0
     for fila in filas:
         destino = SIN_FIRMAR / fila["tipo"] / nombre_archivo(fila["tipo"], fila["nombre"], fila.get("titulo", ""))
+        if destino.exists() and not args.forzar:
+            continue
         rellenar(fila["tipo"], fila["nombre"], fila.get("titulo", ""), destino)
+        nuevos += 1
         print(f"  generado  {destino.relative_to(SALIDA)}")
-    print(f"{len(filas)} certificados en {SIN_FIRMAR.relative_to(ROOT)}")
+    print(f"{nuevos} certificados nuevos ({len(filas)} en el manifiesto) en {SIN_FIRMAR.relative_to(ROOT)}")
 
 
 # --------------------------------------------------------------------------- firmar
@@ -482,6 +488,34 @@ def cmd_enviar(args) -> None:
         server.quit()
 
 
+# --------------------------------------------------------------------------- lote
+
+def cmd_lote(args) -> None:
+    """Exporta solo lo pendiente (filas del manifiesto aún no enviadas + sus PDFs firmados) a una
+    carpeta, para enviarla desde otro lugar (GitHub Actions) sin subir todo lo demás."""
+    import shutil
+
+    destino = Path(args.destino).resolve()
+    enviados = _ya_enviados()
+    filas = [f for f in leer_manifiesto()
+             if (f["email"].lower(), nombre_archivo(f["tipo"], f["nombre"], f.get("titulo", ""))) not in enviados]
+    if not filas:
+        print("No hay nada pendiente de enviar.")
+        return
+    _por_persona(filas)  # valida que todos estén firmados
+    if destino.exists():
+        shutil.rmtree(destino)
+    for f in filas:
+        nombre = nombre_archivo(f["tipo"], f["nombre"], f.get("titulo", ""))
+        (destino / "firmados" / f["tipo"]).mkdir(parents=True, exist_ok=True)
+        shutil.copy2(FIRMADOS / f["tipo"] / nombre, destino / "firmados" / f["tipo"] / nombre)
+    with (destino / "manifiesto.csv").open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(filas[0].keys()))
+        w.writeheader()
+        w.writerows(filas)
+    print(f"Lote: {len(filas)} certificados para {len({f['email'].lower() for f in filas})} personas → {destino}")
+
+
 # --------------------------------------------------------------------------- prueba
 
 def cmd_prueba(args) -> None:
@@ -504,10 +538,15 @@ def main() -> None:
     p.add_argument("nombre")
     p.add_argument("email")
     p.set_defaults(func=cmd_prueba)
-    sub.add_parser("generar", help="rellena las plantillas según el manifiesto").set_defaults(func=cmd_generar)
+    p = sub.add_parser("generar", help="rellena las plantillas que faltan según el manifiesto")
+    p.add_argument("--forzar", action="store_true", help="regenera también los que ya existen")
+    p.set_defaults(func=cmd_generar)
     p = sub.add_parser("firmar", help="agrega tu firma a todos los generados pendientes")
     p.add_argument("p12")
     p.set_defaults(func=cmd_firmar)
+    p = sub.add_parser("lote", help="exporta lo pendiente de enviar (manifiesto + PDFs firmados) a una carpeta")
+    p.add_argument("destino")
+    p.set_defaults(func=cmd_lote)
     p = sub.add_parser("enviar", help="envía los certificados firmados")
     p.add_argument("--test-to", help="envía UN correo de prueba (los certificados de la primera persona) a esta dirección")
     p.add_argument("--real", action="store_true", help="envía de verdad (sin esto es simulacro)")

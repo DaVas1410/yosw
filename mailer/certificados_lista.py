@@ -47,6 +47,7 @@ COMITE = ROOT / "42. INF COMITE WOSW.xlsx"
 MATRICULADOS = ROOT / "Matriculados_Carrera_DGSA 2026-2.xlsx"
 PONENTES_CORREO = ROOT / "ponentes_correo_final.csv"
 MANUAL = ROOT / "certificados/correos_manual.csv"
+COMITES = ROOT / "certificados/comites_yosw.xlsx"  # NOMBRE COMPLETO, FUNCION, EMAIL
 
 # Decisiones del organizador (2026-11-25)
 EXCLUIR = {  # no reciben certificado
@@ -326,12 +327,26 @@ def main() -> None:
     for rol in roles:
         agregar(rol["tipo"], rol["nombre"], rol["titulo"], rol["origen"], respaldo=rol.get("respaldo"))
     # Asistente: inscritos con "Asistencia" + todos los que tienen otro rol
+    # Comité Organizador y de Logística: lista entregada por el organizador, con correo
+    if COMITES.exists():
+        h, filas = filas_xlsx(COMITES)
+        c = {str(k).strip().upper(): i for i, k in enumerate(h) if k}
+        for r in filas:
+            nombre = str(r[c["NOMBRE COMPLETO"]] or "").strip()
+            funcion = norm(r[c["FUNCION"]] or "")
+            email = str(r[c["EMAIL"]] or "").strip().lower()
+            tipo = "organizador" if funcion.startswith("organiza") else "logistica" if funcion.startswith("logist") else ""
+            if nombre and tipo:
+                agregar(tipo, nombre, "", "lista de comités", email)
     for p in inscritos:
         if p["asistencia"] and p["nombre"]:
             agregar("asistente", p["nombre"], "", "inscripción (asistencia)", p["email"])
     # todos los que expusieron (ponentes, charlas cortas, pósters) reciben también Asistente;
     # los coautores solo si ellos mismos se inscribieron con "Asistencia" (puede que no vinieran)
     for c in list(certs.values()):
+        con_asistente = {x["email"] for x in certs.values() if x["tipo"] == "asistente" and x["email"]}
+        if c["email"] in con_asistente and c["destinatario"] == c["nombre"]:
+            continue  # ya tiene su Asistente con ese correo
         if c["tipo"] != "asistente" and not c["origen"].startswith("coautor"):
             respaldo = [c["destinatario"]] if c["destinatario"] != c["nombre"] else None
             agregar("asistente", c["nombre_original"], "", f"rol: {c['tipo']}", respaldo=respaldo)
